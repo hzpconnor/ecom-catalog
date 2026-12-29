@@ -1,0 +1,24 @@
+# First document: shared defaults from ecom-commons. Service settings go into the document below.
+spring:
+  config:
+    import: classpath:ecom-commons.yaml
+---
+spring:
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/pricing}
+    username: ${DB_USERNAME:pricing_svc}
+    password: ${DB_PASSWORD:pricing}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+ecom:
+  security:
+    anonymous-paths:
+      - GET /api/v1/prices/skus/{skuId}
+      - POST /api/v1/prices/skus:batch
+logging:
+  level:
+    com.xinxi.ecom.pricing: INFO
