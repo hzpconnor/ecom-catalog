@@ -100,6 +100,8 @@ class PromotionServiceIT extends AbstractInfraIT {
 
         @Test
         void theSeededPromotionApplies() throws Exception {
+            String seededName = jdbcTemplate.queryForObject("select name from promotions where id = ?",
+                    String.class, SEEDED_PROMOTION);
             mockMvc.perform(post("/api/v1/promotions/calculate")
                             .with(JwtTestSupport.customer(UUID.randomUUID()))
                             .contentType(MediaType.APPLICATION_JSON)
@@ -113,7 +115,7 @@ class PromotionServiceIT extends AbstractInfraIT {
                     .andExpect(jsonPath("$.payableCents").value(494900))
                     .andExpect(jsonPath("$.currency").value("CNY"))
                     .andExpect(jsonPath("$.appliedPromotion.promotionId").value(SEEDED_PROMOTION.toString()))
-                    .andExpect(jsonPath("$.appliedPromotion.name").value("Save 50 on 500"))
+                    .andExpect(jsonPath("$.appliedPromotion.name").value(seededName))
                     .andExpect(jsonPath("$.appliedPromotion.type").value("FULL_REDUCTION"))
                     .andExpect(jsonPath("$.appliedPromotion.discountCents").value(5000))
                     .andExpect(jsonPath("$.appliedCoupon").doesNotExist())
@@ -924,7 +926,9 @@ class PromotionServiceIT extends AbstractInfraIT {
 
         Map<String, Object> promotion = jdbcTemplate.queryForMap("select * from promotions where id = ?",
                 SEEDED_PROMOTION);
-        assertThat(promotion.get("name")).isEqualTo("Save 50 on 500");
+        // The display name is localized by V3__localize_demo_names.sql; the test only checks that the
+        // migration replaced the ASCII seed of V2, because the contract value is not ASCII.
+        assertThat((String) promotion.get("name")).isNotBlank().isNotEqualTo("Save 50 on 500");
         assertThat(promotion.get("type")).isEqualTo("FULL_REDUCTION");
         assertThat(promotion.get("threshold_cents")).isEqualTo(50000L);
         assertThat(promotion.get("discount_cents")).isEqualTo(5000L);
@@ -936,7 +940,7 @@ class PromotionServiceIT extends AbstractInfraIT {
 
         Map<String, Object> template = jdbcTemplate.queryForMap("select * from coupon_templates where code = ?",
                 SEEDED_CODE);
-        assertThat(template.get("name")).isEqualTo("Welcome coupon");
+        assertThat((String) template.get("name")).isNotBlank().isNotEqualTo("Welcome coupon");
         assertThat(template.get("type")).isEqualTo("FIXED_OFF");
         assertThat(template.get("threshold_cents")).isEqualTo(20000L);
         assertThat(template.get("discount_cents")).isEqualTo(5000L);

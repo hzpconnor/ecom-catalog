@@ -35,29 +35,23 @@ port 8080 and reads its credentials from the secrets created by
 
 `V2__*.sql` seeds the fixed identifiers of `ecom-contracts/demo-data.md` idempotently
 (`insert ... on conflict do nothing`) and without publishing events.
+`V3__localize_demo_names.sql` then updates the display names to the Chinese values of the contract:
+category names, product titles and descriptions, SKU `specs` keys and values, the promotion name and
+the coupon template name. Identifiers, slugs, SKU codes, prices, quantities and timestamps are not
+touched, and the update publishes no event, so consumers never see it.
 
-The contract file lost its Chinese text: it literally contains `?` characters where the names and
-specs should be (for example `name ??` for the category with slug `digital`). The seeded values are
-therefore the ASCII equivalents of the intended text; the identifiers, slugs and SKU codes are the
-contract.
+`V2` stays byte identical because it is already applied in the cluster (Flyway checksum). The short
+Chinese product descriptions are not spelled out in the contract ("Products carry a short Chinese
+description") and were written for this seed. Product subtitles are not part of the contract either
+and keep the values of `V2`.
 
-| Contract | Seeded value |
+The promotion and coupon template identifiers are not fixed by the contract, so the seed uses stable
+ones:
+
+| Kind | Identifier |
 | --- | --- |
-| category `...1101`, name `??` | `Digital` |
-| category `...1102`, name `??` | `Apparel` |
-| product `...2201`, title `???? X1` | `Smartphone X1` |
-| product `...2202`, title `???? A2` | `Wireless Headphones A2` |
-| product `...2203`, title `?? T ?` | `Cotton T-Shirt` |
-| sku `X1-BLK-256`, specs `{"??":"??","??":"256G"}` | `{"color":"black","storage":"256G"}` |
-| sku `X1-WHT-512` | `{"color":"white","storage":"512G"}` |
-| sku `A2-STD`, specs `{"??":"???"}` | `{"version":"standard"}` |
-| sku `TEE-M-WHT`, specs `{"??":"M","??":"??"}` | `{"size":"M","color":"white"}` |
-| sku `TEE-L-WHT` | `{"size":"L","color":"white"}` |
-| promotion `name ? 500 ? 50` | `Save 50 on 500`, id `55555555-5555-4555-8555-555555555501` |
-| coupon template `name ???`, code `WELCOME50` | `Welcome coupon`, id `66666666-6666-4666-8666-666666666601` |
-
-The promotion and coupon template have no identifier in the contract; the two identifiers above
-were chosen here so that the seed stays idempotent.
+| promotion | `55555555-5555-4555-8555-555555555501` |
+| coupon template | `66666666-6666-4666-8666-666666666601` (code `WELCOME50`) |
 
 ## Contract deviations and documented choices
 

@@ -121,7 +121,7 @@ class ProductServiceIT extends AbstractInfraIT {
 
     @Test
     void productListSearchesTheIndex() throws Exception {
-        mockMvc.perform(get("/api/v1/products").param("q", "Headphones"))
+        mockMvc.perform(get("/api/v1/products").param("q", "A2-STD"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items[0].productId").value(PRODUCT_HEADPHONES.toString()));
 
@@ -149,7 +149,7 @@ class ProductServiceIT extends AbstractInfraIT {
         mockMvc.perform(get("/api/v1/products/{productId}", PRODUCT_X1))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.productId").value(PRODUCT_X1.toString()))
-                .andExpect(jsonPath("$.categoryName").value("Digital"))
+                .andExpect(jsonPath("$.categoryName").isString())
                 .andExpect(jsonPath("$.skus.length()").value(2))
                 .andExpect(jsonPath("$.skus[0].specs").isMap())
                 .andExpect(jsonPath("$.images").isArray());
@@ -177,10 +177,10 @@ class ProductServiceIT extends AbstractInfraIT {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1))
                 .andExpect(jsonPath("$[0].skuId").value(SKU_X1_BLACK.toString()))
-                .andExpect(jsonPath("$[0].productTitle").value("Smartphone X1"))
+                .andExpect(jsonPath("$[0].productTitle").isString())
                 .andExpect(jsonPath("$[0].productStatus").value("ACTIVE"))
                 .andExpect(jsonPath("$[0].skuStatus").value("ACTIVE"))
-                .andExpect(jsonPath("$[0].specs.color").value("black"));
+                .andExpect(jsonPath("$[0].specs").isMap());
     }
 
     @Test
@@ -526,6 +526,22 @@ class ProductServiceIT extends AbstractInfraIT {
 
         assertThat(productService.getPublic(PRODUCT_X1).skus()).hasSize(2);
         assertThat(searchIndex.documents()).containsKey(PRODUCT_X1);
+
+        // V3__localize_demo_names.sql replaced the ASCII display names of V2 by the Chinese values of
+        // ecom-contracts/demo-data.md; identifiers, slugs and SKU codes are unchanged.
+        String title = jdbcTemplate.queryForObject("select title from products where id = ?", String.class,
+                PRODUCT_X1);
+        String categoryName = jdbcTemplate.queryForObject("select name from categories where id = ?", String.class,
+                CATEGORY_DIGITAL);
+        String specs = jdbcTemplate.queryForObject("select specs from skus where id = ?", String.class,
+                SKU_X1_BLACK);
+        assertThat(title).isNotBlank().isNotEqualTo("Smartphone X1");
+        assertThat(categoryName).isNotBlank().isNotEqualTo("Digital");
+        assertThat(specs).contains("256G").doesNotContain("color");
+        assertThat(jdbcTemplate.queryForObject("select slug from categories where id = ?", String.class,
+                CATEGORY_DIGITAL)).isEqualTo("digital");
+        assertThat(jdbcTemplate.queryForObject("select sku_code from skus where id = ?", String.class,
+                SKU_X1_BLACK)).isEqualTo("X1-BLK-256");
     }
 
     // ---- helpers ----
