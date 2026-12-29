@@ -2,6 +2,8 @@ package com.xinxi.ecom.product.search;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hamcrest.Matchers.containsString;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
@@ -69,6 +71,22 @@ class ElasticsearchProductIndexTest {
 
         assertThat(hits.total()).isEqualTo(1);
         assertThat(hits.productIds()).containsExactly(productId);
+        server.verify();
+    }
+
+    @Test
+    void searchRequiresEveryTermAndKeepsTheExactSkuCode() {
+        server.expect(requestTo(BASE + "/ecom-products/_search"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(content().string(containsString("\"operator\":\"and\"")))
+                .andExpect(content().string(containsString("\"minimum_should_match\":1")))
+                .andExpect(content().string(containsString("\"skuCodes\"")))
+                .andExpect(content().string(containsString("\"case_insensitive\":true")))
+                .andRespond(withSuccess("{\"hits\":{\"total\":{\"value\":0},\"hits\":[]}}",
+                        MediaType.APPLICATION_JSON));
+
+        index.search("phone", null, "ACTIVE", 0, 20, null);
+
         server.verify();
     }
 

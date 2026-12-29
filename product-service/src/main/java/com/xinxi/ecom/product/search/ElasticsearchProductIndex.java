@@ -131,14 +131,28 @@ public class ElasticsearchProductIndex implements ProductSearchIndex {
     @Override
     public SearchHits search(String query, UUID categoryId, String status, int page, int size, Sort sort) {
         Map<String, Object> bool = new LinkedHashMap<>();
-        List<Object> must = new ArrayList<>();
         List<Object> filter = new ArrayList<>();
         boolean hasQuery = query != null && !query.isBlank();
         if (hasQuery) {
+            List<Object> should = new ArrayList<>();
             Map<String, Object> multiMatch = new LinkedHashMap<>();
             multiMatch.put("query", query);
             multiMatch.put("fields", QUERY_FIELDS);
-            must.add(Map.of("multi_match", multiMatch));
+            // Every term of the query has to occur in the same field. The standard analyzer splits
+            // CJK into single characters and the default OR therefore matched an unrelated product
+            // as soon as it shared one character, for example the Chinese word for "size" against
+            // the category whose name contains one of its characters.
+            multiMatch.put("operator", "and");
+            should.add(Map.of("multi_match", multiMatch));
+
+            // An exact SKU code must keep matching, whatever the analyzer makes of it.
+            Map<String, Object> skuCode = new LinkedHashMap<>();
+            skuCode.put("value", query);
+            skuCode.put("case_insensitive", true);
+            should.add(Map.of("term", Map.of("skuCodes", skuCode)));
+
+            bool.put("should", should);
+            bool.put("minimum_should_match", 1);
         }
         if (status != null && !status.isBlank()) {
             filter.add(Map.of("term", Map.of("status", status)));
@@ -146,7 +160,6 @@ public class ElasticsearchProductIndex implements ProductSearchIndex {
         if (categoryId != null) {
             filter.add(Map.of("term", Map.of("categoryId", categoryId.toString())));
         }
-        bool.put("must", must);
         bool.put("filter", filter);
 
         Map<String, Object> body = new LinkedHashMap<>();

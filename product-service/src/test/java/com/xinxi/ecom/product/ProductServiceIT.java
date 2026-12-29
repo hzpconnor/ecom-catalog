@@ -71,6 +71,7 @@ class ProductServiceIT extends AbstractInfraIT {
     private static final UUID CATEGORY_DIGITAL = UUID.fromString("11111111-1111-4111-8111-111111111101");
     private static final UUID PRODUCT_X1 = UUID.fromString("22222222-2222-4222-8222-222222222201");
     private static final UUID PRODUCT_HEADPHONES = UUID.fromString("22222222-2222-4222-8222-222222222202");
+    private static final UUID PRODUCT_TSHIRT = UUID.fromString("22222222-2222-4222-8222-222222222203");
     private static final UUID SKU_X1_BLACK = UUID.fromString("33333333-3333-4333-8333-333333333301");
     private static final UUID ADMIN_ID = UUID.fromString("22222222-2222-4222-8222-222222222299");
 
@@ -128,6 +129,26 @@ class ProductServiceIT extends AbstractInfraIT {
         mockMvc.perform(get("/api/v1/products").param("q", "no-such-product-anywhere"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.items").isEmpty());
+    }
+
+    @Test
+    void searchRequiresEveryTermOfTheQuery() throws Exception {
+        // The Chinese word for "size" occurs in the specs of the apparel product only. One of its
+        // characters also occurs in the name of the digital category, which must not leak any more.
+        mockMvc.perform(get("/api/v1/products").param("q", "\u5c3a\u7801"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.items[0].productId").value(PRODUCT_TSHIRT.toString()))
+                .andExpect(jsonPath("$.items[?(@.productId=='" + PRODUCT_X1 + "')]").isEmpty())
+                .andExpect(jsonPath("$.items[?(@.productId=='" + PRODUCT_HEADPHONES + "')]").isEmpty());
+    }
+
+    @Test
+    void searchStillMatchesAMultiTermQuery() throws Exception {
+        mockMvc.perform(get("/api/v1/products").param("q", "\u65e0\u7ebf\u8033\u673a A2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.items[0].productId").value(PRODUCT_HEADPHONES.toString()));
     }
 
     @Test
@@ -622,16 +643,67 @@ class ProductServiceIT extends AbstractInfraIT {
                     matches.subList(from, to).stream().map(ProductDocument::productId).toList());
         }
 
+        /**
+         * Mirrors the Elasticsearch query of the service: every term of the query has to occur in
+         * the same field, or the query has to be an exact SKU code.
+         */
         private static boolean matches(ProductDocument document, String query) {
             if (query == null || query.isBlank()) {
                 return true;
             }
-            String needle = query.toLowerCase();
-            return String.join(" ", document.title(), String.valueOf(document.subtitle()),
-                            String.valueOf(document.description()), String.valueOf(document.categoryName()),
-                            String.join(" ", document.skuCodes()), String.valueOf(document.skuSpecsText()))
-                    .toLowerCase()
-                    .contains(needle);
+            String trimmed = query.trim();
+            for (String skuCode : document.skuCodes()) {
+                if (skuCode != null && skuCode.equalsIgnoreCase(trimmed)) {
+                    return true;
+                }
+            }
+            List<String> queryTokens = tokens(trimmed);
+            if (queryTokens.isEmpty()) {
+                return true;
+            }
+            return matchesField(document.title(), queryTokens)
+                    || matchesField(document.subtitle(), queryTokens)
+                    || matchesField(document.description(), queryTokens)
+                    || matchesField(document.categoryName(), queryTokens)
+                    || matchesField(document.skuSpecsText(), queryTokens);
+        }
+
+        private static boolean matchesField(String field, List<String> queryTokens) {
+            return field != null && tokens(field).containsAll(queryTokens);
+        }
+
+        /**
+         * Approximates the standard analyzer: a CJK character becomes its own token and a word of
+         * letters or digits is lowercased.
+         */
+        private static List<String> tokens(String text) {
+            List<String> tokens = new ArrayList<>();
+            if (text == null) {
+                return tokens;
+            }
+            StringBuilder word = new StringBuilder();
+            for (int index = 0; index < text.length(); index++) {
+                char character = text.charAt(index);
+                Character.UnicodeScript script = Character.UnicodeScript.of(character);
+                if (script == Character.UnicodeScript.HAN || script == Character.UnicodeScript.HIRAGANA
+                        || script == Character.UnicodeScript.KATAKANA || script == Character.UnicodeScript.HANGUL) {
+                    flush(word, tokens);
+                    tokens.add(String.valueOf(character));
+                } else if (Character.isLetterOrDigit(character)) {
+                    word.append(Character.toLowerCase(character));
+                } else {
+                    flush(word, tokens);
+                }
+            }
+            flush(word, tokens);
+            return tokens;
+        }
+
+        private static void flush(StringBuilder word, List<String> tokens) {
+            if (word.length() > 0) {
+                tokens.add(word.toString());
+                word.setLength(0);
+            }
         }
 
         private static Comparator<ProductDocument> comparator(Sort sort) {
