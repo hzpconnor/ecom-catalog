@@ -58,3 +58,22 @@ contract.
 
 The promotion and coupon template have no identifier in the contract; the two identifiers above
 were chosen here so that the seed stays idempotent.
+
+## Contract deviations and documented choices
+
+Reported to the architecture team; the contracts themselves were not changed.
+
+| Topic | Behaviour |
+| --- | --- |
+| `Events.ProductChanged` | The payload of `product.created`, `product.updated` and `product.status-changed` uses the field name `mainImageBaseKey` of `com.xinxi.ecom.commons.event.Events`, while `events.md` documents `mainImageKey`. The shared record was used as required. |
+| Catalogue events of a new product | `POST /api/v1/admin/products` publishes `product.created` and one `sku.created` per SKU, so that `inventory-service.catalog` can create the stock rows. |
+| Public product detail | `GET /api/v1/products/{productId}` answers 404 `PRODUCT_NOT_FOUND` for a product that is not ACTIVE; `GET /api/v1/admin/products/{productId}` returns every status. |
+| SKU specs column | `skus.specs` is a `varchar` holding the JSON object instead of `jsonb`, so that the service maps it with the Jackson 3 mapper of the platform. |
+| Image objects | Deleting an image row never deletes the objects: the keys are content addressed and may be shared by several products. |
+| WebP uploads | The original variant is re-encoded when a WebP encoder is available; otherwise the EXIF and XMP chunks are stripped from the container. `list.jpg` and `thumb.jpg` are always re-encoded. |
+| Error codes beyond the contract | `DUPLICATE_CATEGORY_SLUG` (409), `METHOD_NOT_ALLOWED` (405) and `UNSUPPORTED_MEDIA_TYPE` (415). Malformed path or query parameters answer 400 `VALIDATION_ERROR` instead of the 500 of the generic handler. |
+| Pagination | `size` above 100 is rejected with 400 `VALIDATION_ERROR` instead of being clamped. `sort` accepts only the documented fields of the endpoint. |
+| Null fields | Null properties are omitted from responses (the `non_null` inclusion of ecom-commons), not rendered as `null`. |
+| Coupon release | `RESERVED -> RELEASED` (with `coupon.released`) and `RELEASED -> AVAILABLE` happen in one transaction, so a released coupon can be used again and `RELEASED` is never observable. |
+| Keycloak role assignment | The `ecom-backend` service account only has `manage-users` and `view-users`, so `GET /admin/realms/{realm}/roles/{name}` answers 403. The role is taken from the role mappings of the new user or from `role-mappings/realm/available`. |
+| Keycloak profile | `firstName` and `lastName` are split on the first whitespace; a single token becomes `firstName` plus the last name `User`. Registered users are created with `emailVerified: true`. |
