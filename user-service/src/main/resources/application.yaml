@@ -1,0 +1,30 @@
+# First document: shared defaults from ecom-commons. Service settings go into the document below.
+spring:
+  config:
+    import: classpath:ecom-commons.yaml
+---
+spring:
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/user}
+    username: ${DB_USERNAME:user_svc}
+    password: ${DB_PASSWORD:user}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+ecom:
+  security:
+    anonymous-paths:
+      - POST /api/v1/users
+  keycloak:
+    # Set to false only by tests that provide their own KeycloakAdminClient bean.
+    enabled: true
+    base-url: ${KEYCLOAK_BASE_URL:http://keycloak.ecom-platform.svc.cluster.local:8080}
+    realm: ${KEYCLOAK_REALM:ecom}
+    client-id: ${KEYCLOAK_ADMIN_CLIENT_ID:ecom-backend}
+    client-secret: ${KEYCLOAK_ADMIN_CLIENT_SECRET:}
+logging:
+  level:
+    com.xinxi.ecom.user: INFO
