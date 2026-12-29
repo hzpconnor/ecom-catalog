@@ -1,6 +1,5 @@
 package com.xinxi.ecom.user.account;
 
-import com.xinxi.ecom.commons.security.CurrentUser;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -34,11 +33,11 @@ public class UserController {
 
     @GetMapping("/me")
     public UserProfile getMyProfile() {
-        return userService.getProfile(CurrentUser.requiredUserId());
+        return userService.getMyProfile(ProfileClaims.current());
     }
 
     @PutMapping("/me")
     public UserProfile updateMyProfile(@Valid @RequestBody UpdateProfileRequest request) {
-        return userService.updateProfile(CurrentUser.requiredUserId(), request);
+        return userService.updateMyProfile(ProfileClaims.current(), request);
     }
 }

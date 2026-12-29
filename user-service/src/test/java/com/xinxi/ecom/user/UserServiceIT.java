@@ -9,16 +9,27 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.xinxi.ecom.commons.outbox.OutboxRelay;
 import com.xinxi.ecom.commons.test.AbstractInfraIT;
 import com.xinxi.ecom.commons.test.JwtTestSupport;
+import com.xinxi.ecom.user.account.ProfileClaims;
+import com.xinxi.ecom.user.account.UserProfile;
+import com.xinxi.ecom.user.account.UserService;
 import com.xinxi.ecom.user.keycloak.InMemoryKeycloakAdminClient;
 import com.xinxi.ecom.user.keycloak.KeycloakUser;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -27,8 +38,10 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Bean;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -57,6 +70,9 @@ class UserServiceIT extends AbstractInfraIT {
 
     @Autowired
     private InMemoryKeycloakAdminClient keycloak;
+
+    @Autowired
+    private UserService userService;
 
     // ---- registration ----
 
@@ -220,10 +236,110 @@ class UserServiceIT extends AbstractInfraIT {
     }
 
     @Test
-    void profileOfAnUnknownUserIsNotFound() throws Exception {
-        mockMvc.perform(get("/api/v1/users/me").with(JwtTestSupport.customer(UUID.randomUUID())))
+    void profileIsProvisionedFromTheTokenClaimsOnTheFirstCall() throws Exception {
+        UUID userId = UUID.randomUUID();
+        String email = uniqueEmail();
+
+        mockMvc.perform(get("/api/v1/users/me").with(token(userId, email, "Alice Example", "alice")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.userId").value(userId.toString()))
+                .andExpect(jsonPath("$.email").value(email))
+                .andExpect(jsonPath("$.displayName").value("Alice Example"))
+                .andExpect(jsonPath("$.status").value("ACTIVE"))
+                .andExpect(jsonPath("$.createdAt").isString());
+
+        assertThat(countUsersById(userId)).isEqualTo(1);
+        // a just-in-time profile repairs the read side of an existing account and publishes no event
+        assertThat(outboxCount(userId)).isZero();
+    }
+
+    @Test
+    void aSecondCallDoesNotCreateADuplicateProfile() throws Exception {
+        UUID userId = UUID.randomUUID();
+        String email = uniqueEmail();
+
+        mockMvc.perform(get("/api/v1/users/me").with(token(userId, email, "Alice Example", "alice")))
+                .andExpect(status().isOk());
+        String createdAt = read(mockMvc.perform(get("/api/v1/users/me")
+                        .with(token(userId, email, "Alice Example", "alice")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.email").value(email))
+                .andExpect(jsonPath("$.displayName").value("Alice Example"))
+                .andReturn(), "createdAt");
+
+        assertThat(countUsersById(userId)).isEqualTo(1);
+        assertThat(countUsers(email)).isEqualTo(1);
+        assertThat(createdAt).isNotBlank();
+    }
+
+    @Test
+    void aTokenWithoutANameClaimFallsBackToTheEmailLocalPart() throws Exception {
+        UUID userId = UUID.randomUUID();
+        String email = uniqueEmail();
+
+        mockMvc.perform(get("/api/v1/users/me").with(token(userId, email, null, null)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.email").value(email))
+                .andExpect(jsonPath("$.displayName").value(email.substring(0, email.indexOf('@'))));
+    }
+
+    @Test
+    void profileUpdateProvisionsAMissingProfile() throws Exception {
+        UUID userId = UUID.randomUUID();
+        String email = uniqueEmail();
+
+        mockMvc.perform(put("/api/v1/users/me")
+                        .with(token(userId, email, "Alice Example", "alice"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"displayName\":\"Renamed Just In Time\",\"phone\":\"13700000000\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.userId").value(userId.toString()))
+                .andExpect(jsonPath("$.email").value(email))
+                .andExpect(jsonPath("$.displayName").value("Renamed Just In Time"))
+                .andExpect(jsonPath("$.phone").value("13700000000"));
+
+        assertThat(countUsersById(userId)).isEqualTo(1);
+        assertThat(outboxCount(userId)).isZero();
+    }
+
+    @Test
+    void concurrentFirstCallsCreateExactlyOneProfile() throws Exception {
+        UUID userId = UUID.randomUUID();
+        String email = uniqueEmail();
+        ProfileClaims claims = ProfileClaims.of(userId, email, "Concurrent User", null);
+        int callers = 8;
+
+        ExecutorService pool = Executors.newFixedThreadPool(callers);
+        try {
+            CountDownLatch start = new CountDownLatch(1);
+            List<Future<UserProfile>> results = new ArrayList<>();
+            for (int index = 0; index < callers; index++) {
+                results.add(pool.submit(() -> {
+                    start.await();
+                    return userService.getMyProfile(claims);
+                }));
+            }
+            start.countDown();
+            for (Future<UserProfile> result : results) {
+                assertThat(result.get(30, TimeUnit.SECONDS).userId()).isEqualTo(userId);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(countUsersById(userId)).isEqualTo(1);
+        assertThat(outboxCount(userId)).isZero();
+    }
+
+    @Test
+    void internalEndpointsDoNotProvisionAProfile() throws Exception {
+        UUID userId = UUID.randomUUID();
+
+        mockMvc.perform(get("/internal/v1/users/{userId}", userId))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("USER_NOT_FOUND"));
+
+        assertThat(countUsersById(userId)).isZero();
     }
 
     @Test
@@ -602,6 +718,36 @@ class UserServiceIT extends AbstractInfraIT {
     private boolean isDefault(UUID addressId) {
         return Boolean.TRUE.equals(jdbcTemplate.queryForObject(
                 "select is_default from addresses where id = ?", Boolean.class, addressId));
+    }
+
+    /**
+     * Access token with the claims a just-in-time profile is built from.
+     */
+    private static RequestPostProcessor token(UUID userId, String email, String name, String preferredUsername) {
+        return jwt().jwt(builder -> {
+            builder.subject(userId.toString());
+            builder.claim("realm_access", Map.of("roles", List.of("customer")));
+            if (email != null) {
+                builder.claim("email", email);
+            }
+            if (name != null) {
+                builder.claim("name", name);
+            }
+            if (preferredUsername != null) {
+                builder.claim("preferred_username", preferredUsername);
+            }
+        }).authorities(new SimpleGrantedAuthority("ROLE_customer"));
+    }
+
+    private int countUsersById(UUID userId) {
+        Integer count = jdbcTemplate.queryForObject("select count(*) from users where id = ?", Integer.class, userId);
+        return count == null ? 0 : count;
+    }
+
+    private int outboxCount(UUID aggregateId) {
+        Integer count = jdbcTemplate.queryForObject("select count(*) from outbox_events where aggregate_id = ?",
+                Integer.class, aggregateId);
+        return count == null ? 0 : count;
     }
 
     private int countUsers(String email) {

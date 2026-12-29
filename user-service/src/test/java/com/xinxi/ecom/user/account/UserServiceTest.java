@@ -38,6 +38,9 @@ class UserServiceTest {
     @Mock
     private OutboxService outboxService;
 
+    @Mock
+    private ProfileProvisioner profileProvisioner;
+
     @InjectMocks
     private UserService userService;
 
@@ -65,25 +68,73 @@ class UserServiceTest {
     }
 
     @Test
-    void getProfileFailsForAnUnknownUser() {
+    void getUserFailsForAnUnknownUser() {
         UUID userId = UUID.randomUUID();
         given(userRepository.findById(userId)).willReturn(Optional.empty());
 
-        assertThatThrownBy(() -> userService.getProfile(userId))
+        assertThatThrownBy(() -> userService.getUser(userId))
                 .isInstanceOf(ApiException.class)
                 .satisfies(thrown -> assertThat(((ApiException) thrown).code()).isEqualTo("USER_NOT_FOUND"));
     }
 
     @Test
-    void updateProfileChangesTheDisplayNameAndThePhone() {
+    void getMyProfileProvisionsAMissingRowFromTheClaims() {
         UUID userId = UUID.randomUUID();
+        ProfileClaims claims = new ProfileClaims(userId, "ada@example.com", "Ada");
+        given(userRepository.findById(userId)).willReturn(Optional.empty());
+        given(profileProvisioner.provision(claims)).willReturn(user(userId, "ada@example.com", "Ada"));
+
+        UserProfile result = userService.getMyProfile(claims);
+
+        assertThat(result.userId()).isEqualTo(userId);
+        assertThat(result.email()).isEqualTo("ada@example.com");
+        assertThat(result.displayName()).isEqualTo("Ada");
+        then(profileProvisioner).should().provision(claims);
+        // a just-in-time profile publishes no user.registered event
+        then(outboxService).shouldHaveNoInteractions();
+    }
+
+    @Test
+    void getMyProfileKeepsAnExistingProfile() {
+        UUID userId = UUID.randomUUID();
+        given(userRepository.findById(userId))
+                .willReturn(Optional.of(user(userId, "ada@example.com", "Stored Name")));
+
+        UserProfile result = userService.getMyProfile(new ProfileClaims(userId, "ada@example.com", "Token Name"));
+
+        assertThat(result.displayName()).isEqualTo("Stored Name");
+        then(profileProvisioner).shouldHaveNoInteractions();
+        then(outboxService).shouldHaveNoInteractions();
+    }
+
+    @Test
+    void updateMyProfileChangesTheDisplayNameAndThePhone() {
+        UUID userId = UUID.randomUUID();
+        ProfileClaims claims = new ProfileClaims(userId, "ada@example.com", "Ada");
         given(userRepository.findById(userId)).willReturn(Optional.of(user(userId, "ada@example.com", "Ada")));
         given(userRepository.save(any(User.class))).willAnswer(invocation -> invocation.getArgument(0));
 
-        UserProfile result = userService.updateProfile(userId, new UpdateProfileRequest(" Ada Byron ", "13800000000"));
+        UserProfile result = userService.updateMyProfile(claims,
+                new UpdateProfileRequest(" Ada Byron ", "13800000000"));
 
         assertThat(result.displayName()).isEqualTo("Ada Byron");
         assertThat(result.phone()).isEqualTo("13800000000");
+        then(profileProvisioner).shouldHaveNoInteractions();
+        then(outboxService).shouldHaveNoInteractions();
+    }
+
+    @Test
+    void updateMyProfileProvisionsAMissingRowFirst() {
+        UUID userId = UUID.randomUUID();
+        ProfileClaims claims = new ProfileClaims(userId, "ada@example.com", "Ada");
+        given(userRepository.findById(userId)).willReturn(Optional.empty());
+        given(profileProvisioner.provision(claims)).willReturn(user(userId, "ada@example.com", "Ada"));
+        given(userRepository.save(any(User.class))).willAnswer(invocation -> invocation.getArgument(0));
+
+        UserProfile result = userService.updateMyProfile(claims, new UpdateProfileRequest("Ada Byron", null));
+
+        assertThat(result.displayName()).isEqualTo("Ada Byron");
+        then(profileProvisioner).should().provision(claims);
         then(outboxService).shouldHaveNoInteractions();
     }
 

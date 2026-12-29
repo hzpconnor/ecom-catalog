@@ -22,16 +22,25 @@ import org.springframework.transaction.annotation.Transactional;
  * Local profiles. Registration writes the profile row and the outbox row for
  * {@code user.registered} in one transaction; profile updates and status changes publish no event,
  * because the event catalogue only lists user.registered.
+ *
+ * <p>The profile of the authenticated user is provisioned just in time: a user that exists in
+ * Keycloak but has no local row yet, for example an account seeded by the platform bootstrap
+ * script, gets a profile built from the token claims on the first call of
+ * {@code GET /api/v1/users/me} or {@code PUT /api/v1/users/me}. That repair publishes no event
+ * either, and the internal endpoints keep answering 404 for a user without a profile.
  */
 @Service
 public class UserService {
 
     private final UserRepository userRepository;
     private final OutboxService outboxService;
+    private final ProfileProvisioner profileProvisioner;
 
-    public UserService(UserRepository userRepository, OutboxService outboxService) {
+    public UserService(UserRepository userRepository, OutboxService outboxService,
+            ProfileProvisioner profileProvisioner) {
         this.userRepository = userRepository;
         this.outboxService = outboxService;
+        this.profileProvisioner = profileProvisioner;
     }
 
     /**
@@ -56,14 +65,20 @@ public class UserService {
         return UserProfile.from(saved);
     }
 
-    @Transactional(readOnly = true)
-    public UserProfile getProfile(UUID userId) {
-        return UserProfile.from(findUser(userId));
+    /**
+     * Profile of the authenticated user; a missing row is provisioned from the token claims.
+     */
+    @Transactional
+    public UserProfile getMyProfile(ProfileClaims claims) {
+        return UserProfile.from(findOrProvision(claims));
     }
 
+    /**
+     * Updates the profile of the authenticated user; a missing row is provisioned first.
+     */
     @Transactional
-    public UserProfile updateProfile(UUID userId, UpdateProfileRequest request) {
-        User user = findUser(userId);
+    public UserProfile updateMyProfile(ProfileClaims claims, UpdateProfileRequest request) {
+        User user = findOrProvision(claims);
         user.setDisplayName(request.displayName().trim());
         user.setPhone(normalizePhone(request.phone()));
         user.setUpdatedAt(Instant.now());
@@ -118,6 +133,11 @@ public class UserService {
         }
         String trimmed = phone.trim();
         return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private User findOrProvision(ProfileClaims claims) {
+        return userRepository.findById(claims.userId())
+                .orElseGet(() -> profileProvisioner.provision(claims));
     }
 
     private User findUser(UUID userId) {
