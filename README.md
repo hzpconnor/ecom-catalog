@@ -20,7 +20,9 @@ The cross-team contracts live in `ecom-contracts` and are not duplicated here.
     sudo ctr -n k8s.io images rm docker.io/ecom/product-service:latest
 
 Integration tests run on embedded PostgreSQL, Kafka and Redis through
-`com.xinxi.ecom.commons.test.AbstractInfraIT`; no Docker is involved.
+`com.xinxi.ecom.commons.test.AbstractInfraIT`; no Docker is involved. The parent POM and
+`ecom-commons` are resolved from the local Maven repository, so `ecom-platform` must be installed
+once (`mvn -B install`) before the first build.
 
 ## Deploy
 
@@ -59,7 +61,7 @@ Reported to the architecture team; the contracts themselves were not changed.
 
 | Topic | Behaviour |
 | --- | --- |
-| `Events.ProductChanged` | The payload of `product.created`, `product.updated` and `product.status-changed` uses the field name `mainImageBaseKey` of `com.xinxi.ecom.commons.event.Events`, while `events.md` documents `mainImageKey`. The shared record was used as required. |
+| `Events.ProductChanged` | The payload of `product.created`, `product.updated` and `product.status-changed` uses the field name `mainImageBaseKey` of `com.xinxi.ecom.commons.event.Events`, which is what `events.md` documents. The shared record was used as required. |
 | Catalogue events of a new product | `POST /api/v1/admin/products` publishes `product.created` and one `sku.created` per SKU, so that `inventory-service.catalog` can create the stock rows. |
 | Public product detail | `GET /api/v1/products/{productId}` answers 404 `PRODUCT_NOT_FOUND` for a product that is not ACTIVE; `GET /api/v1/admin/products/{productId}` returns every status. |
 | Just-in-time profiles | `GET /api/v1/users/me` and `PUT /api/v1/users/me` create the profile of an authenticated Keycloak user that has no local row yet (email from the `email` claim, display name from `name`, then `preferred_username`, then the local part of the email, status ACTIVE). The insert is idempotent under concurrent first calls and publishes no `user.registered` event; the internal endpoints keep answering 404 and the registration flow is unchanged. |
@@ -67,8 +69,8 @@ Reported to the architecture team; the contracts themselves were not changed.
 | SKU specs column | `skus.specs` is a `varchar` holding the JSON object instead of `jsonb`, so that the service maps it with the Jackson 3 mapper of the platform. |
 | Image objects | Deleting an image row never deletes the objects: the keys are content addressed and may be shared by several products. |
 | WebP uploads | The original variant is re-encoded when a WebP encoder is available; otherwise the EXIF and XMP chunks are stripped from the container. `list.jpg` and `thumb.jpg` are always re-encoded. |
-| Error codes beyond the contract | `DUPLICATE_CATEGORY_SLUG` (409), `METHOD_NOT_ALLOWED` (405) and `UNSUPPORTED_MEDIA_TYPE` (415). Malformed path or query parameters answer 400 `VALIDATION_ERROR` instead of the 500 of the generic handler. |
-| Pagination | `size` above 100 is rejected with 400 `VALIDATION_ERROR` instead of being clamped. `sort` accepts only the documented fields of the endpoint. |
+| Error codes beyond the contract | `METHOD_NOT_ALLOWED` (405) and `UNSUPPORTED_MEDIA_TYPE` (415) in the four catalog services and `DUPLICATE_CATEGORY_SLUG` (409) in product-service are now listed in `api/*.yaml`. Malformed path or query parameters answer 400 `VALIDATION_ERROR` instead of the 500 of the generic handler. |
+| Pagination | `size` above 100 is rejected with 400 `VALIDATION_ERROR` instead of being clamped. `sort` accepts only the fields that the endpoint lists in `api/*.yaml`. |
 | Null fields | Null properties are omitted from responses (the `non_null` inclusion of ecom-commons), not rendered as `null`. |
 | Coupon release | `RESERVED -> RELEASED` (with `coupon.released`) and `RELEASED -> AVAILABLE` happen in one transaction, so a released coupon can be used again and `RELEASED` is never observable. |
 | Keycloak role assignment | The `ecom-backend` service account only has `manage-users` and `view-users`, so `GET /admin/realms/{realm}/roles/{name}` answers 403. The role is taken from the role mappings of the new user or from `role-mappings/realm/available`. |
