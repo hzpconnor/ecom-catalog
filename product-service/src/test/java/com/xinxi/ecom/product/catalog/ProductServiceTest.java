@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
 
@@ -11,7 +12,9 @@ import com.xinxi.ecom.commons.event.EventTypes;
 import com.xinxi.ecom.commons.event.Topics;
 import com.xinxi.ecom.commons.outbox.OutboxService;
 import com.xinxi.ecom.commons.web.ApiException;
+import com.xinxi.ecom.commons.web.PageResponse;
 import com.xinxi.ecom.product.search.ProductSearchIndex;
+import com.xinxi.ecom.product.search.SearchHits;
 import com.xinxi.ecom.product.support.SpecsJson;
 import java.time.Instant;
 import java.util.List;
@@ -21,8 +24,17 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 import tools.jackson.databind.json.JsonMapper;
 
 @ExtendWith(MockitoExtension.class)
@@ -51,7 +63,8 @@ class ProductServiceTest {
     @BeforeEach
     void setUp() {
         productService = new ProductService(productRepository, categoryRepository, skuRepository,
-                productImageRepository, new SpecsJson(JsonMapper.builder().build()), outboxService, searchIndex);
+                productImageRepository, new SpecsJson(JsonMapper.builder().build()), outboxService, searchIndex,
+                transactionManager());
     }
 
     @Test
@@ -146,6 +159,71 @@ class ProductServiceTest {
     }
 
     @Test
+    void listPublicSearchesByRelevanceWhenTheCallerSuppliedNoSort() {
+        UUID productId = UUID.randomUUID();
+        UUID categoryId = UUID.randomUUID();
+        given(searchIndex.search(eq("phone"), isNull(), eq("ACTIVE"), eq(0), eq(20), any(Sort.class)))
+                .willReturn(new SearchHits(1, List.of(productId)));
+        given(productRepository.findAllById(List.of(productId)))
+                .willReturn(List.of(product(productId, categoryId, ProductStatus.ACTIVE)));
+        given(categoryRepository.findAllById(List.of(categoryId))).willReturn(List.of(category(categoryId)));
+
+        PageResponse<ProductSummary> page = productService.listPublic(0, 20, null, null, "phone");
+
+        assertThat(page.items()).extracting(ProductSummary::productId).containsExactly(productId);
+        assertThat(page.totalElements()).isEqualTo(1);
+        ArgumentCaptor<Sort> sort = ArgumentCaptor.forClass(Sort.class);
+        then(searchIndex).should().search(eq("phone"), isNull(), eq("ACTIVE"), eq(0), eq(20), sort.capture());
+        assertThat(sort.getValue().isUnsorted()).isTrue();
+    }
+
+    @Test
+    void listPublicPassesAnExplicitSortToTheIndex() {
+        UUID productId = UUID.randomUUID();
+        UUID categoryId = UUID.randomUUID();
+        given(searchIndex.search(eq("phone"), isNull(), eq("ACTIVE"), eq(0), eq(20), any(Sort.class)))
+                .willReturn(new SearchHits(1, List.of(productId)));
+        given(productRepository.findAllById(List.of(productId)))
+                .willReturn(List.of(product(productId, categoryId, ProductStatus.ACTIVE)));
+        given(categoryRepository.findAllById(List.of(categoryId))).willReturn(List.of(category(categoryId)));
+
+        productService.listPublic(0, 20, "title,asc", null, "phone");
+
+        ArgumentCaptor<Sort> sort = ArgumentCaptor.forClass(Sort.class);
+        then(searchIndex).should().search(eq("phone"), isNull(), eq("ACTIVE"), eq(0), eq(20), sort.capture());
+        assertThat(sort.getValue()).isEqualTo(Sort.by(Sort.Direction.ASC, "title"));
+    }
+
+    @Test
+    void listAdminSearchesByRelevanceWhenTheCallerSuppliedNoSort() {
+        UUID productId = UUID.randomUUID();
+        UUID categoryId = UUID.randomUUID();
+        given(searchIndex.search(eq("phone"), isNull(), isNull(), eq(0), eq(20), any(Sort.class)))
+                .willReturn(new SearchHits(1, List.of(productId)));
+        given(productRepository.findAllById(List.of(productId)))
+                .willReturn(List.of(product(productId, categoryId, ProductStatus.ACTIVE)));
+        given(categoryRepository.findAllById(List.of(categoryId))).willReturn(List.of(category(categoryId)));
+
+        productService.listAdmin(0, 20, null, null, null, "phone");
+
+        ArgumentCaptor<Sort> sort = ArgumentCaptor.forClass(Sort.class);
+        then(searchIndex).should().search(eq("phone"), isNull(), isNull(), eq(0), eq(20), sort.capture());
+        assertThat(sort.getValue().isUnsorted()).isTrue();
+    }
+
+    @Test
+    void listPublicKeepsTheNewestFirstDefaultOfTheDatabaseListing() {
+        given(productRepository.findAll(any(Specification.class), any(Pageable.class)))
+                .willReturn(new PageImpl<>(List.of()));
+
+        productService.listPublic(0, 20, null, null, null);
+
+        ArgumentCaptor<Pageable> pageable = ArgumentCaptor.forClass(Pageable.class);
+        then(productRepository).should().findAll(any(Specification.class), pageable.capture());
+        assertThat(pageable.getValue().getSort()).isEqualTo(Sort.by(Sort.Direction.DESC, "createdAt"));
+    }
+
+    @Test
     void summariesOmitUnknownSkusAndUseTheProductImage() {
         UUID productId = UUID.randomUUID();
         UUID skuId = UUID.randomUUID();
@@ -190,13 +268,37 @@ class ProductServiceTest {
     }
 
     private static Product product(UUID productId, ProductStatus status) {
+        return product(productId, UUID.randomUUID(), status);
+    }
+
+    private static Product product(UUID productId, UUID categoryId, ProductStatus status) {
         Product product = new Product();
         product.setId(productId);
         product.setTitle("Phone");
-        product.setCategoryId(UUID.randomUUID());
+        product.setCategoryId(categoryId);
         product.setStatus(status);
         product.setCreatedAt(Instant.now());
         product.setUpdatedAt(Instant.now());
         return product;
+    }
+
+    /**
+     * The listings only need the callback to run; the transaction itself is a no-op in a unit test.
+     */
+    private static PlatformTransactionManager transactionManager() {
+        return new PlatformTransactionManager() {
+            @Override
+            public TransactionStatus getTransaction(TransactionDefinition definition) {
+                return new SimpleTransactionStatus();
+            }
+
+            @Override
+            public void commit(TransactionStatus status) {
+            }
+
+            @Override
+            public void rollback(TransactionStatus status) {
+            }
+        };
     }
 }

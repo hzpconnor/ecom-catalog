@@ -10,12 +10,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.JsonNode;
 
 /**
  * Consumes the catalogue events of product-service itself and refreshes the search index. The
- * idempotency marker and the side effect share one transaction, so a redelivery is a no-op.
+ * idempotency marker is recorded first and the index update then runs outside a transaction, so that
+ * a slow Elasticsearch cannot hold one of the five pooled database connections; a redelivery is a
+ * no-op because the marker is already there.
  */
 @Component
 public class CatalogEventListener {
@@ -33,7 +34,6 @@ public class CatalogEventListener {
     }
 
     @KafkaListener(topics = Topics.CATALOG, groupId = GROUP)
-    @Transactional
     public void onEvent(EventEnvelope<JsonNode> event) {
         if (!processedEventStore.tryMarkProcessed(GROUP, event.eventId())) {
             log.debug("Duplicate event {} ignored", event.eventId());

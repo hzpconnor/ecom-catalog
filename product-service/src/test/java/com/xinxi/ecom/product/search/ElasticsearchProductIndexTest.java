@@ -3,6 +3,7 @@ package com.xinxi.ecom.product.search;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
@@ -86,6 +87,35 @@ class ElasticsearchProductIndexTest {
                         MediaType.APPLICATION_JSON));
 
         index.search("phone", null, "ACTIVE", 0, 20, null);
+
+        server.verify();
+    }
+
+    @Test
+    void searchOrdersByRelevanceWhenTheCallerSuppliedNoSort() {
+        server.expect(requestTo(BASE + "/ecom-products/_search"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(content().string(containsString("\"_score\":\"desc\"")))
+                .andExpect(content().string(containsString("\"productId\":\"asc\"")))
+                .andExpect(content().string(not(containsString("createdAt"))))
+                .andRespond(withSuccess("{\"hits\":{\"total\":{\"value\":0},\"hits\":[]}}",
+                        MediaType.APPLICATION_JSON));
+
+        index.search("phone", null, "ACTIVE", 0, 20, Sort.unsorted());
+
+        server.verify();
+    }
+
+    @Test
+    void searchKeepsAnExplicitSortInsteadOfTheRelevance() {
+        server.expect(requestTo(BASE + "/ecom-products/_search"))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(content().string(containsString("\"createdAt\":\"desc\"")))
+                .andExpect(content().string(not(containsString("_score"))))
+                .andRespond(withSuccess("{\"hits\":{\"total\":{\"value\":0},\"hits\":[]}}",
+                        MediaType.APPLICATION_JSON));
+
+        index.search("phone", null, "ACTIVE", 0, 20, Sort.by(Sort.Direction.DESC, "createdAt"));
 
         server.verify();
     }

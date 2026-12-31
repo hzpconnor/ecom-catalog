@@ -29,11 +29,14 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Products, SKUs and the public catalogue views. Every write publishes a catalogue event in the same
- * transaction; the search index is refreshed by the event listener.
+ * transaction; the search index is refreshed by the event listener. The catalogue listings query the
+ * index outside a transaction and load the entities of the page afterwards.
  */
 @Service
 public class ProductService {
@@ -48,10 +51,12 @@ public class ProductService {
     private final SpecsJson specsJson;
     private final OutboxService outboxService;
     private final ProductSearchIndex searchIndex;
+    private final TransactionTemplate readOnlyTransaction;
 
     public ProductService(ProductRepository productRepository, CategoryRepository categoryRepository,
             SkuRepository skuRepository, ProductImageRepository productImageRepository, SpecsJson specsJson,
-            OutboxService outboxService, ProductSearchIndex searchIndex) {
+            OutboxService outboxService, ProductSearchIndex searchIndex,
+            PlatformTransactionManager transactionManager) {
         this.productRepository = productRepository;
         this.categoryRepository = categoryRepository;
         this.skuRepository = skuRepository;
@@ -59,23 +64,34 @@ public class ProductService {
         this.specsJson = specsJson;
         this.outboxService = outboxService;
         this.searchIndex = searchIndex;
+        this.readOnlyTransaction = new TransactionTemplate(transactionManager);
+        this.readOnlyTransaction.setReadOnly(true);
     }
 
     // ---- public catalogue ----
 
-    @Transactional(readOnly = true)
+    /**
+     * The index is queried outside a transaction, so that a slow Elasticsearch cannot pin one of the
+     * five pooled database connections (conventions.md section 5); the entities of the page are
+     * loaded afterwards, in a read only transaction of their own.
+     */
     public PageResponse<ProductSummary> listPublic(int page, int size, String sort, UUID categoryId, String q) {
         Pageable pageable = PageRequests.of(page, size, sort, SORT_FIELDS, DEFAULT_SORT);
         if (q != null && !q.isBlank()) {
             SearchHits hits = searchIndex.search(q, categoryId, ProductStatus.ACTIVE.name(), page, size,
-                    pageable.getSort());
-            List<Product> products = loadInOrder(hits.productIds()).stream()
-                    .filter(product -> product.getStatus() == ProductStatus.ACTIVE)
-                    .toList();
-            return PageResponse.of(toSummaries(products), page, size, hits.total());
+                    searchSort(sort, pageable));
+            return readOnlyTransaction.execute(txStatus -> {
+                List<Product> products = loadInOrder(hits.productIds()).stream()
+                        .filter(product -> product.getStatus() == ProductStatus.ACTIVE)
+                        .toList();
+                return PageResponse.of(toSummaries(products), page, size, hits.total());
+            });
         }
-        Page<Product> result = productRepository.findAll(specification(ProductStatus.ACTIVE, categoryId), pageable);
-        return PageResponse.of(toSummaries(result.getContent()), page, size, result.getTotalElements());
+        return readOnlyTransaction.execute(txStatus -> {
+            Page<Product> result = productRepository.findAll(specification(ProductStatus.ACTIVE, categoryId),
+                    pageable);
+            return PageResponse.of(toSummaries(result.getContent()), page, size, result.getTotalElements());
+        });
     }
 
     @Transactional(readOnly = true)
@@ -120,21 +136,27 @@ public class ProductService {
 
     // ---- administration ----
 
-    @Transactional(readOnly = true)
+    /**
+     * Same split as {@link #listPublic}: the index is queried outside a transaction.
+     */
     public PageResponse<ProductSummary> listAdmin(int page, int size, String sort, String status, UUID categoryId,
             String q) {
         Pageable pageable = PageRequests.of(page, size, sort, SORT_FIELDS, DEFAULT_SORT);
         ProductStatus filter = (status == null || status.isBlank()) ? null : ProductStatus.from(status, "status");
         if (q != null && !q.isBlank()) {
             SearchHits hits = searchIndex.search(q, categoryId, filter == null ? null : filter.name(), page, size,
-                    pageable.getSort());
-            List<Product> products = loadInOrder(hits.productIds()).stream()
-                    .filter(product -> filter == null || product.getStatus() == filter)
-                    .toList();
-            return PageResponse.of(toSummaries(products), page, size, hits.total());
+                    searchSort(sort, pageable));
+            return readOnlyTransaction.execute(txStatus -> {
+                List<Product> products = loadInOrder(hits.productIds()).stream()
+                        .filter(product -> filter == null || product.getStatus() == filter)
+                        .toList();
+                return PageResponse.of(toSummaries(products), page, size, hits.total());
+            });
         }
-        Page<Product> result = productRepository.findAll(specification(filter, categoryId), pageable);
-        return PageResponse.of(toSummaries(result.getContent()), page, size, result.getTotalElements());
+        return readOnlyTransaction.execute(txStatus -> {
+            Page<Product> result = productRepository.findAll(specification(filter, categoryId), pageable);
+            return PageResponse.of(toSummaries(result.getContent()), page, size, result.getTotalElements());
+        });
     }
 
     @Transactional(readOnly = true)
@@ -281,6 +303,15 @@ public class ProductService {
     }
 
     // ---- helpers ----
+
+    /**
+     * The index orders by relevance when the caller supplied no sort parameter, so that the title and
+     * subtitle boosts of the query take effect; an explicit sort is passed on unchanged. The database
+     * listing keeps its newest first default.
+     */
+    private static Sort searchSort(String sort, Pageable pageable) {
+        return sort == null || sort.isBlank() ? Sort.unsorted() : pageable.getSort();
+    }
 
     private Specification<Product> specification(ProductStatus status, UUID categoryId) {
         return (root, query, criteriaBuilder) -> {
